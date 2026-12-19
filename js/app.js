@@ -25,8 +25,6 @@ import {
 import {
   getStorage,
   ref,
-  uploadBytes,
-  getDownloadURL,
   deleteObject
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
 
@@ -50,10 +48,16 @@ const START_DATE = new Date("2025-04-12T00:00:00");
 // =====================================
 
 const CLOUDINARY_CLOUD_NAME = "pnvdeu4w";
+
 const CLOUDINARY_UPLOAD_PRESET = "bunga_imam_upload";
+
+const CLOUDINARY_MUSIC_UPLOAD_PRESET = "bunga_imam_music";
 
 const CLOUDINARY_URL =
   `https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD_NAME}/auto/upload`;
+
+const CLOUDINARY_MUSIC_URL =
+  `https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD_NAME}/video/upload`;
 
 let currentUser = null;
 let songs = [];
@@ -250,11 +254,6 @@ $("memoryUpload").addEventListener("change", async (e) => {
       }
 
       try {
-        message(
-          "memoryUpload",
-          ""
-        );
-
         const uploaded = await uploadToCloudinary(file);
 
         await addDoc(collection(db, "memories"), {
@@ -362,13 +361,9 @@ async function loadMemories() {
         }
 
         try {
-          // Menghapus data dari Firestore.
           await deleteDoc(doc(db, "memories", entry.id));
 
-          // File Cloudinary tetap tersimpan.
-          // Penghapusan permanen Cloudinary membutuhkan
-          // backend/server dengan API secret.
-
+          // File Cloudinary belum dihapus secara permanen.
           await loadMemories();
 
         } catch (err) {
@@ -850,50 +845,116 @@ async function loadTimeline() {
 }
 
 // =====================================
+// CLOUDINARY MUSIC UPLOAD
+// =====================================
+
+async function uploadMusicToCloudinary(file) {
+  const allowedExtensions = [
+    "mp3",
+    "wav",
+    "m4a",
+    "aac",
+    "ogg",
+    "flac"
+  ];
+
+  const extension = file.name
+    .split(".")
+    .pop()
+    .toLowerCase();
+
+  if (!allowedExtensions.includes(extension)) {
+    throw new Error(
+      "Format musik tidak didukung. Gunakan MP3, WAV, M4A, AAC, OGG, atau FLAC."
+    );
+  }
+
+  const formData = new FormData();
+
+  formData.append("file", file);
+
+  formData.append(
+    "upload_preset",
+    CLOUDINARY_MUSIC_UPLOAD_PRESET
+  );
+
+  const response = await fetch(CLOUDINARY_MUSIC_URL, {
+    method: "POST",
+    body: formData
+  });
+
+  const result = await response.json();
+
+  if (!response.ok) {
+    console.error("Cloudinary music error:", result);
+
+    throw new Error(
+      result.error?.message || "Upload musik ke Cloudinary gagal."
+    );
+  }
+
+  return result;
+}
+
+// =====================================
 // MUSIC UPLOAD
-// TETAP MENGGUNAKAN FIREBASE STORAGE
 // =====================================
 
 $("musicUpload").addEventListener("change", async (e) => {
-  const files = Array.from(e.target.files || []);
+  const input = e.target;
 
-  for (const file of files) {
-    if (!file.type.startsWith("audio/")) continue;
+  const files = Array.from(input.files || []);
 
-    try {
-      const path =
-        `couple/music/${Date.now()}-${crypto.randomUUID()}-${file.name}`;
+  if (!files.length) return;
 
-      const fileRef = ref(storage, path);
+  input.disabled = true;
 
-      await uploadBytes(fileRef, file);
+  let successCount = 0;
 
-      const url = await getDownloadURL(fileRef);
+  try {
+    for (const file of files) {
+      try {
+        const uploaded = await uploadMusicToCloudinary(file);
 
-      await addDoc(collection(db, "songs"), {
-        name: file.name.replace(/\.[^/.]+$/, ""),
+        await addDoc(collection(db, "songs"), {
+          name: file.name.replace(/\.[^/.]+$/, ""),
 
-        path,
+          url: uploaded.secure_url,
 
-        url,
+          publicId: uploaded.public_id,
 
-        createdAt: serverTimestamp()
-      });
+          resourceType: uploaded.resource_type,
 
-    } catch (err) {
-      console.error(err);
+          format: uploaded.format,
 
-      alert(
-        "Upload lagu gagal. Periksa Firebase Storage."
-      );
+          createdAt: serverTimestamp()
+        });
 
-      break;
+        successCount++;
+
+      } catch (err) {
+        console.error("Music upload error:", err);
+
+        alert(
+          `Gagal mengunggah ${file.name}: ${err.message}`
+        );
+
+        break;
+      }
     }
+
+    await loadSongs();
+
+    if (successCount > 0) {
+      alert(
+        `${successCount} lagu berhasil ditambahkan ke playlist. ♡`
+      );
+    }
+
+  } finally {
+    input.value = "";
+    input.disabled = false;
   }
-
-  e.target.value = "";
-
-  await loadSongs();
 });
 
 // =====================================
@@ -962,15 +1023,28 @@ function renderSongs() {
         stopCurrentSong();
       }
 
-      await deleteDoc(
-        doc(db, "songs", song.id)
-      );
+      try {
+        await deleteDoc(
+          doc(db, "songs", song.id)
+        );
 
-      await deleteObject(
-        ref(storage, song.path)
-      ).catch(console.warn);
+        // Lagu lama yang masih menggunakan Firebase Storage.
+        if (song.path) {
+          await deleteObject(
+            ref(storage, song.path)
+          ).catch(console.warn);
+        }
 
-      await loadSongs();
+        // Lagu Cloudinary hanya dihapus dari Firestore.
+        // Penghapusan file Cloudinary membutuhkan backend aman.
+
+        await loadSongs();
+
+      } catch (err) {
+        console.error(err);
+
+        alert("Gagal menghapus lagu.");
+      }
     });
 
     row.append(name, play, remove);
@@ -1031,6 +1105,8 @@ async function playSong(index) {
     console.warn(err);
 
     $("playSong").textContent = "▶";
+
+    alert("Musik tidak dapat diputar. Periksa URL atau format file.");
   }
 }
 
