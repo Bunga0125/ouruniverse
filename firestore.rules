@@ -1,0 +1,13 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Ganti UID_KAMU dan UID_PACAR dengan UID dari Firebase Authentication.
+    function isOneOfYou() {
+      return request.auth != null
+        && request.auth.uid in ['UID_KAMU', 'UID_PACAR'];
+    }
+    match /{document=**} {
+      allow read, write: if isOneOfYou();
+    }
+  }
+}
